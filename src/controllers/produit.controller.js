@@ -1,4 +1,5 @@
 const db = require('../config/database');
+
 const getProduits = async (req, res) => {
     try {
         const [produits] = await db.query('SELECT * FROM produit');
@@ -9,16 +10,32 @@ const getProduits = async (req, res) => {
     }
 };
 
+const getProduitById = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const [rows] = await db.query(
+            'SELECT * FROM produit WHERE id_produit = ?',
+            [id]
+        );
+
+        if (rows.length === 0) {
+            return res.status(404).json({ message: 'Produit introuvable' });
+        }
+
+        res.status(200).json(rows[0]);
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+};
+
 const addProduit = async (req, res) => {
     try {
         const { Nom, Prix, Stock } = req.body;
 
-        const sql = `
-            INSERT INTO produit (nom, prix, stock)
-            VALUES (?, ?, ?)
-        `;
-
-        const [result] = await db.query(sql, [Nom, Prix, Stock]);
+        const [result] = await db.query(
+            'INSERT INTO produit (nom, prix, stock) VALUES (?, ?, ?)',
+            [Nom, Prix, Stock]
+        );
 
         res.status(201).json({
             message: 'Produit ajouté avec succès',
@@ -34,15 +51,10 @@ const updateProduit = async (req, res) => {
         const { id } = req.params;
         const { Nom, Prix, Stock } = req.body;
 
-        const sql = `
-            UPDATE produit
-            SET nom = ?,
-                prix = ?,
-                stock = ?
-            WHERE id_produit = ?
-        `;
-
-        const [result] = await db.query(sql, [Nom, Prix, Stock, id]);
+        const [result] = await db.query(
+            'UPDATE produit SET nom = ?, prix = ?, stock = ? WHERE id_produit = ?',
+            [Nom, Prix, Stock, id]
+        );
 
         if (result.affectedRows === 0) {
             return res.status(404).json({ message: 'Produit introuvable' });
@@ -75,6 +87,7 @@ const deleteProduit = async (req, res) => {
 
 module.exports = {
     getProduits,
+    getProduitById,
     addProduit,
     updateProduit,
     deleteProduit

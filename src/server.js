@@ -1,21 +1,21 @@
-const express = require('express');
+require("dotenv").config();
+const express = require("express");
+const cors = require("cors");
+const cookieParser = require("cookie-parser");
+const requireAuth = require("./middleware/auth.middleware");
 
 const app = express();
 
+app.use(cors({ origin: "http://localhost:3000", credentials: true }));
 app.use(express.json());
+app.use(cookieParser());
 
-const clientRoutes = require('./routes/client.routes');
+// Routes publiques
+app.use("/api/auth", require("./routes/auth.routes"));
 
-app.use('/api/clients', clientRoutes);
-app.use('/produit', require('./routes/produit.routes'));
+// Routes protégées : sans cookie valide -> 401
+app.use("/api/clients", requireAuth, require("./routes/client.routes"));
+app.use("/api/produits", requireAuth, require("./routes/produit.routes"));
 
-app.get('/', (req, res) => {
-    res.send('Bienvenue sur mon API Express !');
-});
-
-const produitRoutes = require('./routes/produit.routes');
-app.use('/api/produits', produitRoutes);
-
-app.listen(3000, () => {
-    console.log('Serveur démarré sur le port 3000');
-});
+const PORT = process.env.PORT || 5000;
+app.listen(PORT, () => console.log(`API sur http://localhost:${PORT}`));
