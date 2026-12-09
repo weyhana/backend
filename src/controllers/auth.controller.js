@@ -16,24 +16,29 @@ function cookieOptions(remember) {
   };
 }
 
+// Vérifie email + mot de passe + confirmation. Renvoie un message d'erreur ou null.
+function checkNewPassword({ email, password, confirmPassword }) {
+  if (typeof email !== "string" || typeof password !== "string" || typeof confirmPassword !== "string" ||
+      !email || !password || !confirmPassword)
+    return "Tous les champs sont obligatoires.";
+  if (!EMAIL_RE.test(email)) return "Email invalide.";
+  if (password.length < 8) return "Le mot de passe doit contenir au moins 8 caractères.";
+  if (password !== confirmPassword) return "Les mots de passe ne correspondent pas.";
+  return null;
+}
+
 exports.register = async (req, res) => {
   try {
-    const { email, password, confirmPassword } = req.body || {};
-    if (!email || !password || !confirmPassword)
-      return res.status(400).json({ message: "Tous les champs sont obligatoires." });
-    if (!EMAIL_RE.test(email))
-      return res.status(400).json({ message: "Email invalide." });
-    if (password.length < 8)
-      return res.status(400).json({ message: "Le mot de passe doit contenir au moins 8 caractères." });
-    if (password !== confirmPassword)
-      return res.status(400).json({ message: "Les mots de passe ne correspondent pas." });
+    const body = req.body || {};
+    const error = checkNewPassword(body);
+    if (error) return res.status(400).json({ message: error });
 
-    const mail = email.trim().toLowerCase();
+    const mail = body.email.trim().toLowerCase();
     const [existing] = await pool.query("SELECT IdUtilisateur FROM utilisateur WHERE Email = ?", [mail]);
     if (existing.length > 0)
       return res.status(409).json({ message: "Un compte existe déjà avec cet email." });
 
-    const hash = await bcrypt.hash(password, 10);
+    const hash = await bcrypt.hash(body.password, 10);
     await pool.query("INSERT INTO utilisateur (Email, MotDePasseHash) VALUES (?, ?)", [mail, hash]);
     res.status(201).json({ message: "Compte créé. Tu peux te connecter." });
   } catch (err) {
@@ -45,10 +50,10 @@ exports.register = async (req, res) => {
 exports.login = async (req, res) => {
   try {
     const { email, password, remember } = req.body || {};
-    if (!email || !password)
+    if (typeof email !== "string" || typeof password !== "string" || !email || !password)
       return res.status(400).json({ message: "Email et mot de passe obligatoires." });
 
-    const mail = String(email).trim().toLowerCase();
+    const mail = email.trim().toLowerCase();
     const [rows] = await pool.query(
       "SELECT IdUtilisateur, Email, MotDePasseHash FROM utilisateur WHERE Email = ?",
       [mail]
@@ -65,6 +70,27 @@ exports.login = async (req, res) => {
     );
     res.cookie("token", token, cookieOptions(!!remember));
     res.json({ user: { id: user.IdUtilisateur, email: user.Email } });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: "Erreur serveur." });
+  }
+};
+
+// Mot de passe oublié : email + nouveau mot de passe + confirmation.
+// ATTENTION : sans vérification de l'email (lien envoyé par mail), n'importe qui connaissant
+// l'email d'un compte peut changer son mot de passe. Acceptable pour un exercice, pas en production.
+exports.resetPassword = async (req, res) => {
+  try {
+    const body = req.body || {};
+    const error = checkNewPassword(body);
+    if (error) return res.status(400).json({ message: error });
+
+    const mail = body.email.trim().toLowerCase();
+    const hash = await bcrypt.hash(body.password, 10); // toujours calculé : même durée si l'email n'existe pas
+    await pool.query("UPDATE utilisateur SET MotDePasseHash = ? WHERE Email = ?", [hash, mail]);
+
+    // Même réponse que le compte existe ou non (on ne révèle pas quels emails sont inscrits)
+    res.json({ message: "Si un compte existe avec cet email, son mot de passe a été modifié." });
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: "Erreur serveur." });

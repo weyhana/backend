@@ -1,0 +1,42 @@
+USE shop;
+
+CREATE TABLE IF NOT EXISTS commande (
+  IdCommande INT AUTO_INCREMENT PRIMARY KEY,
+  IdClient INT NOT NULL,
+  Statut VARCHAR(20) NOT NULL DEFAULT 'en_attente',
+  Total DECIMAL(12,2) NOT NULL DEFAULT 0,
+  DateCommande TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_commande_client FOREIGN KEY (IdClient) REFERENCES client (IdClient)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS commande_ligne (
+  IdLigne INT AUTO_INCREMENT PRIMARY KEY,
+  IdCommande INT NOT NULL,
+  id_produit INT NOT NULL,
+  Quantite INT NOT NULL,
+  PrixUnitaire DECIMAL(10,2) NOT NULL,
+  CONSTRAINT fk_ligne_commande FOREIGN KEY (IdCommande) REFERENCES commande (IdCommande) ON DELETE CASCADE,
+  CONSTRAINT fk_ligne_produit FOREIGN KEY (id_produit) REFERENCES produit (id_produit)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS livraison (
+  IdLivraison INT AUTO_INCREMENT PRIMARY KEY,
+  IdCommande INT NOT NULL UNIQUE,
+  Adresse VARCHAR(255) NOT NULL,
+  Livreur VARCHAR(100) NULL,
+  NumeroSuivi VARCHAR(30) NOT NULL UNIQUE,
+  DatePrevue DATE NULL,
+  Notes TEXT NULL,
+  Statut VARCHAR(20) NOT NULL DEFAULT 'en_preparation',
+  DateCreation TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_livraison_commande FOREIGN KEY (IdCommande) REFERENCES commande (IdCommande) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS livraison_etape (
+  IdEtape INT AUTO_INCREMENT PRIMARY KEY,
+  IdLivraison INT NOT NULL,
+  Statut VARCHAR(20) NOT NULL,
+  Commentaire VARCHAR(255) NULL,
+  DateEtape TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_etape_livraison FOREIGN KEY (IdLivraison) REFERENCES livraison (IdLivraison) ON DELETE CASCADE
+) ENGINE=InnoDB;
