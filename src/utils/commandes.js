@@ -1,4 +1,6 @@
-const LIVRAISON_STATUTS = ["en_preparation", "expediee", "en_transit", "livree", "annulee"];
+// Statuts (valeurs stockées en base)
+const COMMANDE_STATUTS = ["created", "finished", "cancelled"];
+const LIVRAISON_STATUTS = ["created", "started", "finished", "cancelled"];
 
 function httpError(status, message) {
   const e = new Error(message);
@@ -15,35 +17,18 @@ function trackingNumber(idCommande) {
 
 // Remet en stock les produits d'une commande
 async function restoreStock(conn, idCommande) {
-  await conn.query(
-    `UPDATE produit p
-       JOIN commande_ligne l ON l.id_produit = p.id_produit
-        SET p.stock = p.stock + l.Quantite
-      WHERE l.IdCommande = ?`,
-    [idCommande]
-  );
+  const [lignes] = await conn.query("SELECT id_produit, Quantite FROM commande_ligne WHERE IdCommande = ?", [idCommande]);
+  for (const l of lignes) {
+    await conn.query("UPDATE produit SET stock = stock + ? WHERE id_produit = ?", [l.Quantite, l.id_produit]);
+  }
 }
 
-// Annule une commande : stock remis, livraison annulée avec une étape dans l'historique
-async function cancelOrder(conn, idCommande, commentaire) {
-  const [rows] = await conn.query("SELECT Statut FROM commande WHERE IdCommande = ? FOR UPDATE", [idCommande]);
-  const commande = rows[0];
-  if (!commande) throw httpError(404, "Commande introuvable.");
-  if (commande.Statut === "annulee") return;
-  if (commande.Statut === "livree") throw httpError(400, "Une commande livrée ne peut pas être annulée.");
-
-  await restoreStock(conn, idCommande);
-  await conn.query("UPDATE commande SET Statut = 'annulee' WHERE IdCommande = ?", [idCommande]);
-
-  const [lv] = await conn.query("SELECT IdLivraison, Statut FROM livraison WHERE IdCommande = ?", [idCommande]);
-  const livraison = lv[0];
-  if (livraison && livraison.Statut !== "annulee" && livraison.Statut !== "livree") {
-    await conn.query("UPDATE livraison SET Statut = 'annulee' WHERE IdLivraison = ?", [livraison.IdLivraison]);
-    await conn.query(
-      "INSERT INTO livraison_etape (IdLivraison, Statut, Commentaire) VALUES (?, 'annulee', ?)",
-      [livraison.IdLivraison, commentaire || "Commande annulée"]
-    );
-  }
+// "Prise en charge" : un livreur est affecté, ou la livraison a démarré / est terminée.
+// Une livraison annulée n'est plus prise en charge.
+function estPriseEnCharge(livraison) {
+  if (!livraison || !livraison.Statut) return false;
+  if (livraison.Statut === "cancelled") return false;
+  return livraison.Statut === "started" || livraison.Statut === "finished" || livraison.IdLivreur != null;
 }
 
 function sendError(res, err) {
@@ -52,4 +37,4 @@ function sendError(res, err) {
   return res.status(500).json({ message: "Erreur serveur." });
 }
 
-module.exports = { LIVRAISON_STATUTS, httpError, trackingNumber, restoreStock, cancelOrder, sendError };
+module.exports = { COMMANDE_STATUTS, LIVRAISON_STATUTS, httpError, trackingNumber, restoreStock, estPriseEnCharge, sendError };

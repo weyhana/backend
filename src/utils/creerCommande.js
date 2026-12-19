@@ -2,7 +2,7 @@ const { httpError, trackingNumber } = require("./commandes");
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-// Crée commande + lignes + livraison + 1re étape. La transaction doit DÉJÀ être ouverte
+// Crée commande + lignes + livraison (statuts "created"). La transaction doit DÉJÀ être ouverte
 // (conn.beginTransaction) : l'appelant fait le commit / rollback.
 // Utilisé par le tableau de bord (commande.controller) ET par le site client (boutique.controller).
 async function creerCommande(conn, { idClient, lignes, livraison, numeroSuivi }) {
@@ -11,8 +11,16 @@ async function creerCommande(conn, { idClient, lignes, livraison, numeroSuivi })
   if (adresse.length > 255) throw httpError(400, "Adresse trop longue.");
   const datePrevue = livraison && livraison.datePrevue ? String(livraison.datePrevue) : null;
   if (datePrevue && !DATE_RE.test(datePrevue)) throw httpError(400, "Date de livraison invalide.");
-  const livreur = livraison && livraison.livreur ? String(livraison.livreur).trim().slice(0, 100) : null;
   const notes = livraison && livraison.notes ? String(livraison.notes).trim() : null;
+
+  // Livreur facultatif à la création (le site client n'en choisit jamais)
+  let idLivreur = null;
+  if (livraison && livraison.idLivreur !== undefined && livraison.idLivreur !== null && livraison.idLivreur !== "") {
+    idLivreur = Number(livraison.idLivreur);
+    if (!Number.isInteger(idLivreur) || idLivreur <= 0) throw httpError(400, "Livreur invalide.");
+    const [lr] = await conn.query("SELECT Actif FROM livreur WHERE IdLivreur = ?", [idLivreur]);
+    if (lr.length === 0 || !lr[0].Actif) throw httpError(400, "Livreur introuvable ou désactivé.");
+  }
 
   if (!Array.isArray(lignes) || lignes.length === 0) throw httpError(400, "Ajoute au moins un produit.");
 
@@ -45,7 +53,7 @@ async function creerCommande(conn, { idClient, lignes, livraison, numeroSuivi })
   }
   total = Math.round(total * 100) / 100; // le total est TOUJOURS recalculé ici
 
-  const [cmd] = await conn.query("INSERT INTO commande (IdClient, Statut, Total) VALUES (?, 'en_attente', ?)", [idClient, total]);
+  const [cmd] = await conn.query("INSERT INTO commande (IdClient, Statut, Total) VALUES (?, 'created', ?)", [idClient, total]);
   const idCommande = cmd.insertId;
 
   for (const p of produits) {
@@ -59,12 +67,8 @@ async function creerCommande(conn, { idClient, lignes, livraison, numeroSuivi })
 
   const suivi = numeroSuivi || trackingNumber(idCommande);
   const [lv] = await conn.query(
-    "INSERT INTO livraison (IdCommande, Adresse, Livreur, NumeroSuivi, DatePrevue, Notes, Statut) VALUES (?, ?, ?, ?, ?, ?, 'en_preparation')",
-    [idCommande, adresse, livreur || null, suivi, datePrevue, notes || null]
-  );
-  await conn.query(
-    "INSERT INTO livraison_etape (IdLivraison, Statut, Commentaire) VALUES (?, 'en_preparation', 'Commande enregistrée')",
-    [lv.insertId]
+    "INSERT INTO livraison (IdCommande, Adresse, IdLivreur, NumeroSuivi, DatePrevue, Notes, Statut) VALUES (?, ?, ?, ?, ?, ?, 'created')",
+    [idCommande, adresse, idLivreur, suivi, datePrevue, notes || null]
   );
 
   return { idCommande, idLivraison: lv.insertId, numeroSuivi: suivi, total };

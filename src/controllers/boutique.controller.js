@@ -98,7 +98,8 @@ exports.suivi = async (req, res) => {
   try {
     const numero = txt(req.params.numero, 30).toUpperCase();
     const [rows] = await pool.query(
-      `SELECT lv.IdLivraison, lv.NumeroSuivi, lv.Statut, DATE_FORMAT(lv.DatePrevue, '%Y-%m-%d') AS DatePrevue,
+      `SELECT lv.NumeroSuivi, lv.Statut, DATE_FORMAT(lv.DatePrevue, '%Y-%m-%d') AS DatePrevue,
+              lv.DateDebut, lv.DateFin, lv.DateAnnulation,
               c.IdCommande, c.Total, c.DateCommande
          FROM livraison lv JOIN commande c ON c.IdCommande = lv.IdCommande
         WHERE lv.NumeroSuivi = ?`,
@@ -107,16 +108,19 @@ exports.suivi = async (req, res) => {
     if (rows.length === 0) throw httpError(404, "Aucune commande avec ce numéro de suivi.");
     const lv = rows[0];
 
-    const [etapes] = await pool.query(
-      "SELECT Statut, Commentaire, DateEtape FROM livraison_etape WHERE IdLivraison = ? ORDER BY IdEtape ASC",
-      [lv.IdLivraison]
-    );
     const [lignes] = await pool.query(
       `SELECT p.nom AS Produit, l.Quantite, l.PrixUnitaire
          FROM commande_ligne l JOIN produit p ON p.id_produit = l.id_produit
         WHERE l.IdCommande = ?`,
       [lv.IdCommande]
     );
+
+    // Historique construit à partir des dates de la livraison (le motif d'annulation reste interne)
+    const etapes = [{ Statut: "created", Commentaire: "Commande enregistrée", DateEtape: lv.DateCommande }];
+    if (lv.DateDebut) etapes.push({ Statut: "started", Commentaire: "Livraison en cours", DateEtape: lv.DateDebut });
+    if (lv.DateFin) etapes.push({ Statut: "finished", Commentaire: "Colis remis au client", DateEtape: lv.DateFin });
+    if (lv.DateAnnulation) etapes.push({ Statut: "cancelled", Commentaire: "Commande annulée", DateEtape: lv.DateAnnulation });
+
     res.set("Cache-Control", "no-store");
     res.json({
       numeroSuivi: lv.NumeroSuivi,

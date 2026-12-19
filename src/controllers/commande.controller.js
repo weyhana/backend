@@ -1,5 +1,5 @@
 const pool = require("../config/database");
-const { httpError, restoreStock, cancelOrder, sendError } = require("../utils/commandes");
+const { httpError, restoreStock, estPriseEnCharge, sendError } = require("../utils/commandes");
 const { creerCommande } = require("../utils/creerCommande");
 
 exports.getAll = async (req, res) => {
@@ -8,13 +8,16 @@ exports.getAll = async (req, res) => {
       `SELECT c.IdCommande, c.IdClient, c.Statut, c.Total, c.DateCommande,
               CONCAT(cl.prenom, ' ', cl.nom) AS Client,
               (SELECT COALESCE(SUM(l.Quantite), 0) FROM commande_ligne l WHERE l.IdCommande = c.IdCommande) AS NbArticles,
-              lv.IdLivraison, lv.NumeroSuivi, lv.Statut AS StatutLivraison
+              lv.IdLivraison, lv.NumeroSuivi, lv.Statut AS StatutLivraison, lv.IdLivreur
          FROM commande c
          JOIN client cl ON cl.IdClient = c.IdClient
          LEFT JOIN livraison lv ON lv.IdCommande = c.IdCommande
         ORDER BY c.IdCommande DESC`
     );
-    res.json(rows);
+    // Verrouillee = déjà prise en charge pour la livraison : suppression interdite
+    res.json(
+      rows.map((r) => ({ ...r, Verrouillee: estPriseEnCharge({ Statut: r.StatutLivraison, IdLivreur: r.IdLivreur }) }))
+    );
   } catch (err) {
     sendError(res, err);
   }
@@ -39,12 +42,15 @@ exports.getById = async (req, res) => {
       [id]
     );
     const [livraisons] = await pool.query(
-      `SELECT IdLivraison, Adresse, Livreur, NumeroSuivi, Statut,
-              DATE_FORMAT(DatePrevue, '%Y-%m-%d') AS DatePrevue, Notes
-         FROM livraison WHERE IdCommande = ?`,
+      `SELECT lv.IdLivraison, lv.Adresse, lv.IdLivreur, TRIM(CONCAT(lr.Prenom, ' ', lr.Nom)) AS Livreur,
+              lv.NumeroSuivi, lv.Statut, DATE_FORMAT(lv.DatePrevue, '%Y-%m-%d') AS DatePrevue,
+              lv.Notes, lv.MotifAnnulation
+         FROM livraison lv LEFT JOIN livreur lr ON lr.IdLivreur = lv.IdLivreur
+        WHERE lv.IdCommande = ?`,
       [id]
     );
-    res.json({ ...rows[0], lignes, livraison: livraisons[0] || null });
+    const livraison = livraisons[0] || null;
+    res.json({ ...rows[0], lignes, livraison, Verrouillee: estPriseEnCharge(livraison) });
   } catch (err) {
     sendError(res, err);
   }
@@ -70,46 +76,35 @@ exports.create = async (req, res) => {
   }
 };
 
-// Changement de statut de la commande : confirmer ou annuler
-// ("livree" est mis à jour automatiquement par le suivi de livraison)
-exports.updateStatut = async (req, res) => {
-  const conn = await pool.getConnection();
-  try {
-    const id = Number(req.params.id);
-    const { statut } = req.body || {};
-    await conn.beginTransaction();
+// Le statut d'une commande n'est PLUS modifiable à la main :
+//   created   : à la création
+//   finished  : envoyé automatiquement quand la livraison est terminée
+//   cancelled : envoyé automatiquement quand la livraison est annulée (avec un motif)
 
-    if (statut === "annulee") {
-      await cancelOrder(conn, id, "Commande annulée");
-    } else if (statut === "confirmee") {
-      const [rows] = await conn.query("SELECT Statut FROM commande WHERE IdCommande = ? FOR UPDATE", [id]);
-      if (rows.length === 0) throw httpError(404, "Commande introuvable.");
-      if (rows[0].Statut !== "en_attente") throw httpError(400, "Seule une commande en attente peut être confirmée.");
-      await conn.query("UPDATE commande SET Statut = 'confirmee' WHERE IdCommande = ?", [id]);
-    } else {
-      throw httpError(400, "Statut non autorisé.");
-    }
-
-    await conn.commit();
-    res.json({ message: "Statut mis à jour." });
-  } catch (err) {
-    await conn.rollback().catch(() => {});
-    sendError(res, err);
-  } finally {
-    conn.release();
-  }
-};
-
+// Suppression : interdite dès que la commande est prise en charge pour la livraison.
+// (contrôle fait ICI, côté serveur : il vaut aussi pour quelqu'un qui appelle l'API directement)
 exports.remove = async (req, res) => {
   const conn = await pool.getConnection();
   try {
     const id = Number(req.params.id);
     await conn.beginTransaction();
-    const [rows] = await conn.query("SELECT Statut FROM commande WHERE IdCommande = ? FOR UPDATE", [id]);
+    const [rows] = await conn.query(
+      `SELECT c.Statut, lv.Statut AS StatutLivraison, lv.IdLivreur
+         FROM commande c LEFT JOIN livraison lv ON lv.IdCommande = c.IdCommande
+        WHERE c.IdCommande = ? FOR UPDATE`,
+      [id]
+    );
     if (rows.length === 0) throw httpError(404, "Commande introuvable.");
-    // Une commande encore active remet ses produits en stock ; les lignes et la livraison partent en cascade
-    if (rows[0].Statut === "en_attente" || rows[0].Statut === "confirmee") await restoreStock(conn, id);
-    await conn.query("DELETE FROM commande WHERE IdCommande = ?", [id]);
+    const r = rows[0];
+    if (estPriseEnCharge({ Statut: r.StatutLivraison, IdLivreur: r.IdLivreur })) {
+      throw httpError(
+        409,
+        "Cette commande est déjà prise en charge pour la livraison : elle ne peut plus être supprimée. Annule la livraison avec un motif si nécessaire."
+      );
+    }
+    // Une commande encore active remet ses produits en stock (une commande annulée l'a déjà fait)
+    if (r.Statut === "created") await restoreStock(conn, id);
+    await conn.query("DELETE FROM commande WHERE IdCommande = ?", [id]); // lignes + livraison partent en cascade
     await conn.commit();
     res.json({ message: "Commande supprimée." });
   } catch (err) {
